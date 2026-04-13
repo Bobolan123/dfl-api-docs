@@ -44,12 +44,14 @@ export const NAV_ITEMS: NavItem[] = [
     id: 'fiat',
     label: 'Fiat Adapters',
     children: [
-      { id: 'fiat-vnpay', label: 'VNPay' },
+      { id: 'fiat-overview', label: 'Overview' },
       { id: 'fiat-momo', label: 'MoMo' },
-      { id: 'fiat-zalopay', label: 'ZaloPay' },
-      { id: 'fiat-bidv', label: 'BIDV Open API' },
       { id: 'fiat-sepay', label: 'SePay' },
+      { id: 'fiat-casso', label: 'Casso' },
       { id: 'fiat-vietqr', label: 'VietQR' },
+      { id: 'fiat-bidv', label: 'BIDV Open API' },
+      { id: 'fiat-vnpay', label: 'VNPay' },
+      { id: 'fiat-zalopay', label: 'ZaloPay' },
     ],
   },
   {
