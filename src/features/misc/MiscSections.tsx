@@ -200,6 +200,80 @@ const MOMO_ERROR_CODES = [
   { code: '9000', message: 'Transaction successfully authorized',               ok: true  },
 ]
 
+// ── VNPay ─────────────────────────────────────────────────────────────────────
+
+const VNPAY_REQUEST = `curl -X POST https://sandbox.vnpayment.vn/paymentv2/vpcpay.html \\
+  -d "vnp_Version=2.1.0" \\
+  -d "vnp_Command=pay" \\
+  -d "vnp_TmnCode=YOUR_TMN_CODE" \\
+  -d "vnp_Amount=10000000" \\
+  -d "vnp_CurrCode=VND" \\
+  -d "vnp_TxnRef=ORDER_1234" \\
+  -d "vnp_OrderInfo=Thanh+toan+don+hang+1234" \\
+  -d "vnp_OrderType=other" \\
+  -d "vnp_Locale=vn" \\
+  -d "vnp_ReturnUrl=https://yourapp.com/payment/callback" \\
+  -d "vnp_IpAddr=127.0.0.1" \\
+  -d "vnp_CreateDate=20260413103000" \\
+  -d "vnp_ExpireDate=20260413113000" \\
+  -d "vnp_SecureHash=<hmac_sha512_signature>"`
+
+const VNPAY_RESPONSE_CODES = [
+  { code: '00', message: 'Thành công / Success',                          ok: true  },
+  { code: '24', message: 'Khách hàng hủy giao dịch',                      ok: false },
+  { code: '51', message: 'Tài khoản không đủ số dư',                      ok: false },
+  { code: '65', message: 'Vượt hạn mức giao dịch ngày',                   ok: false },
+  { code: '75', message: 'Ngân hàng thanh toán đang bảo trì',             ok: false },
+  { code: '79', message: 'Nhập sai mật khẩu quá số lần quy định',         ok: false },
+  { code: '99', message: 'Lỗi không xác định',                             ok: false },
+]
+
+// ── ZaloPay ───────────────────────────────────────────────────────────────────
+
+const ZALOPAY_REQUEST = `curl -X POST https://sandbox.zalopay.com.vn/v001/tpe/createorder \\
+  -H "Content-Type: application/x-www-form-urlencoded" \\
+  -d "appid=553" \\
+  -d "apptransid=$(date +%y%m%d)_$(uuidgen)" \\
+  -d "appuser=user_dfl_1234" \\
+  -d "apptime=$(date +%s%3N)" \\
+  -d "amount=100000" \\
+  -d "item=[]" \\
+  -d "embeddata={}" \\
+  -d "description=DFL - Thanh toan don hang 1234" \\
+  -d "mac=<hmac_sha256_signature>"`
+
+const ZALOPAY_SIGNATURE = `const crypto = require('crypto')
+
+// mac = HMAC-SHA256 of data string using key1
+// data = appid|apptransid|appuser|amount|apptime|embeddata|item
+const data = [appid, apptransid, appuser, amount, apptime, embeddata, item].join('|')
+
+const mac = crypto
+  .createHmac('sha256', key1)
+  .update(data)
+  .digest('hex')`
+
+const ZALOPAY_CALLBACK_VERIFY = `// Verify ZaloPay callback using key2
+const crypto = require('crypto')
+
+app.post('/webhooks/zalopay', (req, res) => {
+  const { data, mac } = req.body
+  const expectedMac = crypto
+    .createHmac('sha256', process.env.ZALOPAY_KEY2)
+    .update(data)
+    .digest('hex')
+
+  if (mac !== expectedMac) {
+    return res.json({ return_code: -1, return_message: 'mac not equal' })
+  }
+
+  const order = JSON.parse(data)
+  // order.apptransid — your transaction ref
+  await fulfillOrder(order.apptransid, order.amount)
+
+  res.json({ return_code: 1, return_message: 'success' })
+})`
+
 // ─────────────────────────────────────────────────────────────────────────────
 
 interface InfoPillProps { label: string; value: string; mono?: boolean }
@@ -263,7 +337,7 @@ export const FiatSection: React.FC = () => {
           <InfoPill label="Idempotency key" value="requestId (body, 31-day TTL)" mono />
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-6">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
           <div className="p-3 rounded-lg bg-amber-50 border border-amber-200">
             <p className="text-sm text-amber-700">
               <strong>partnerCode</strong> là thông tin MoMo cấp sau khi ký hợp đồng. Không tự đặt — liên hệ MoMo để nhận sandbox credentials.
@@ -274,6 +348,11 @@ export const FiatSection: React.FC = () => {
               <strong>Timeout tối thiểu 30 giây</strong> khi gọi API tạo payment. Duplicate <code className="font-mono">requestId</code> trong 31 ngày trả về HTTP 422 + <code className="font-mono">resultCode: 7000</code>.
             </p>
           </div>
+        </div>
+        <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 mb-6">
+          <p className="text-sm text-rose-700">
+            <strong>Production only:</strong> Các trường <code className="font-mono">qrCodeUrl</code>, <code className="font-mono">deeplink</code>, và <code className="font-mono">deeplinkMiniApp</code> trong response chỉ hoạt động sau khi được MoMo cấp quyền riêng. Liên hệ MoMo support để kích hoạt — không tự động có khi ký hợp đồng.
+          </p>
         </div>
 
         <CodeBlock code={MOMO_REQUEST} language="bash" title="POST /v2/gateway/api/create" />
@@ -400,7 +479,12 @@ export const FiatSection: React.FC = () => {
 
         <div className="mt-4 p-3 rounded-lg bg-amber-50 border border-amber-200">
           <p className="text-sm text-amber-700">
-            Your endpoint must respond <code className="font-mono">200 OK</code> with <code className="font-mono">{`{"success": true}`}</code> within <strong>8 seconds</strong>, otherwise SePay marks the delivery as failed and retries.
+            Your endpoint must respond <strong>HTTP 200 or 201</strong> with <code className="font-mono">{`{"success": true}`}</code> within <strong>8 seconds</strong>, otherwise SePay marks the delivery as failed and retries. (OAuth 2.0 auth requires HTTP 201; API Key / no-auth accepts 200 or 201.)
+          </p>
+        </div>
+        <div className="mt-3 p-3 rounded-lg bg-slate-50 border border-slate-200">
+          <p className="text-sm text-slate-600">
+            <strong>API versioning:</strong> SePay <code className="font-mono">developer.sepay.vn</code> đã ra mắt <strong>API v2</strong> (UUID thay numeric ID, chuẩn hóa JSON envelope, thêm Virtual Accounts API, HTTP status codes đúng chuẩn). API v1 không còn được phát triển. Bank Monitor product (<code className="font-mono">my.sepay.vn/userapi</code>) mà DFL dùng là hệ thống riêng — vẫn hoạt động bình thường.
           </p>
         </div>
       </div>
@@ -450,6 +534,7 @@ export const FiatSection: React.FC = () => {
                   { method: 'PUT',    path: '/v2/webhooks/{id}',     desc: 'Update webhook URL or token' },
                   { method: 'DELETE', path: '/v2/webhooks',          desc: 'Remove webhook' },
                   { method: 'GET',    path: '/v2/userInfo',           desc: 'Fetch account + bank info' },
+                  { method: 'GET',    path: '/v2/transactions',      desc: 'List transactions — paginate via page & pageSize; filter via fromDate/toDate (YYYY-MM-DD, default: last 7 days)' },
                   { method: 'POST',   path: '/v2/sync',              desc: 'Force sync latest transactions' },
                 ].map((r) => {
                   const color: Record<string, string> = {
@@ -468,6 +553,18 @@ export const FiatSection: React.FC = () => {
                 })}
               </tbody>
             </table>
+          </div>
+          <div className="mt-3 grid grid-cols-1 sm:grid-cols-3 gap-3">
+            {[
+              { label: 'SPONSOR plan', value: '2 req / phút' },
+              { label: 'PIONEER plan', value: '5 req / phút' },
+              { label: 'STANDARD plan', value: '20 req / phút' },
+            ].map((r) => (
+              <div key={r.label} className="p-3 rounded-lg bg-white border border-slate-200 text-center">
+                <p className="text-xs text-slate-400 mb-1">{r.label}</p>
+                <p className="text-sm font-mono text-brand-600 font-semibold">{r.value}</p>
+              </div>
+            ))}
           </div>
         </div>
       </div>
@@ -574,24 +671,172 @@ export const FiatSection: React.FC = () => {
         </div>
       </div>
 
-      {/* ── VNPay & ZaloPay (stub) ── */}
+      {/* ── VNPay ── */}
       <div id="fiat-vnpay">
-        <SectionHeader tag="VNPay" title="VNPay Payment Gateway" subtitle="Vietnam's largest payment gateway. Supports ATM cards, domestic banking, and QR payments. Auth via HMAC-SHA512." />
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <InfoPill label="Sandbox" value="sandbox.vnpayment.vn/devreg" mono />
-          <InfoPill label="Auth" value="HMAC-SHA512 signature" />
+        <SectionHeader tag="VNPay" title="VNPay Payment Gateway" subtitle="Vietnam's largest payment gateway. Supports ATM cards, domestic banking, and QR payments. Auth via HMAC-SHA512 sorted alphabetically." />
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4">
+          <InfoPill label="Sandbox payment URL" value="sandbox.vnpayment.vn/paymentv2/vpcpay.html" mono />
+          <InfoPill label="Query / Refund API" value="sandbox.vnpayment.vn/merchant_webapi/api/transaction" mono />
+          <InfoPill label="Auth" value="HMAC-SHA512 (params sorted A→Z)" />
+          <InfoPill label="Sandbox đăng ký" value="sandbox.vnpayment.vn/devreg" mono />
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6">
+          <InfoPill label="Currency" value="VND only" />
           <InfoPill label="Min" value="1,000 VND" />
           <InfoPill label="Max" value="500,000,000 VND" />
+          <InfoPill label="Bank list API" value="sandbox.vnpayment.vn/qrpayauth/api/merchant/get_bank_list" mono />
+        </div>
+
+        <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 mb-6">
+          <p className="text-sm text-rose-700">
+            <strong>vnp_Amount phải nhân 100:</strong> VNPay không dùng số thập phân — gửi số tiền × 100. Ví dụ: 100,000 VND → gửi <code className="font-mono">10000000</code>. <code className="font-mono">vnp_TxnRef</code> không được trùng trong cùng một ngày.
+          </p>
+        </div>
+
+        <CodeBlock code={VNPAY_REQUEST} language="bash" title="POST /paymentv2/vpcpay.html — tạo URL thanh toán" />
+
+        <div className="mt-6">
+          <h4 className="text-sm font-semibold text-slate-700 mb-3">Các tham số bắt buộc</h4>
+          <div className="rounded-xl border border-slate-200 overflow-hidden shadow-sm">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="bg-slate-100 border-b border-slate-200">
+                  <th className="text-left px-4 py-2.5 text-xs text-slate-500 font-medium">Tham số</th>
+                  <th className="text-left px-4 py-2.5 text-xs text-slate-500 font-medium">Mô tả</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 bg-white">
+                {[
+                  { p: 'vnp_Version',     d: 'Phiên bản API — luôn là "2.1.0"' },
+                  { p: 'vnp_Command',     d: '"pay" để tạo giao dịch' },
+                  { p: 'vnp_TmnCode',     d: 'Mã merchant — nhận khi đăng ký VNPay' },
+                  { p: 'vnp_Amount',      d: 'Số tiền × 100 (VND, không có phần thập phân)' },
+                  { p: 'vnp_CurrCode',    d: 'Luôn là "VND"' },
+                  { p: 'vnp_TxnRef',      d: 'Mã giao dịch duy nhất trong ngày' },
+                  { p: 'vnp_OrderInfo',   d: 'Mô tả đơn hàng (tiếng Việt không dấu)' },
+                  { p: 'vnp_OrderType',   d: 'Loại hàng hóa (ví dụ: "other")' },
+                  { p: 'vnp_Locale',      d: '"vn" hoặc "en"' },
+                  { p: 'vnp_ReturnUrl',   d: 'URL callback sau khi thanh toán' },
+                  { p: 'vnp_IpAddr',      d: 'IP của khách hàng' },
+                  { p: 'vnp_CreateDate',  d: 'Thời điểm tạo — format yyyyMMddHHmmss (GMT+7)' },
+                  { p: 'vnp_ExpireDate',  d: 'Hạn thanh toán — format yyyyMMddHHmmss (GMT+7)' },
+                  { p: 'vnp_SecureHash',  d: 'HMAC-SHA512 của tất cả tham số (sorted A→Z), bỏ qua vnp_SecureHashType' },
+                ].map((r) => (
+                  <tr key={r.p} className="hover:bg-slate-50">
+                    <td className="px-4 py-2.5"><code className="text-xs font-mono text-brand-600">{r.p}</code></td>
+                    <td className="px-4 py-2.5 text-sm text-slate-500">{r.d}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div className="mt-6">
+          <h4 className="text-sm font-semibold text-slate-700 mb-3">Response codes (vnp_ResponseCode)</h4>
+          <div className="rounded-xl border border-slate-200 overflow-hidden shadow-sm">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="bg-slate-100 border-b border-slate-200">
+                  <th className="text-left px-4 py-2.5 text-xs text-slate-500 font-medium">Code</th>
+                  <th className="text-left px-4 py-2.5 text-xs text-slate-500 font-medium">Ý nghĩa</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 bg-white">
+                {VNPAY_RESPONSE_CODES.map((e) => (
+                  <tr key={e.code} className="hover:bg-slate-50">
+                    <td className="px-4 py-2.5">
+                      <code className={cn('text-xs font-mono font-semibold px-1.5 py-0.5 rounded', e.ok ? 'text-emerald-700 bg-emerald-50' : 'text-rose-700 bg-rose-50')}>{e.code}</code>
+                    </td>
+                    <td className="px-4 py-2.5 text-sm text-slate-600">{e.message}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div className="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-3">
+          {[
+            { label: 'IPN max retries', value: '10 lần' },
+            { label: 'IPN retry interval', value: '5 phút / lần' },
+            { label: 'IPN retry trigger', value: 'RspCode: 01, 04, 97, 99 hoặc timeout' },
+          ].map((r) => (
+            <div key={r.label} className="p-3 rounded-lg bg-white border border-slate-200 text-center">
+              <p className="text-xs text-slate-400 mb-1">{r.label}</p>
+              <p className="text-sm font-mono text-amber-600 font-semibold">{r.value}</p>
+            </div>
+          ))}
         </div>
       </div>
 
+      {/* ── ZaloPay ── */}
       <div id="fiat-zalopay">
-        <SectionHeader tag="ZaloPay" title="ZaloPay E-Wallet" subtitle="Zalo's payment platform. Supports wallet and ATM card payments. Auth via HMAC-SHA256." />
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <InfoPill label="Sandbox" value="sbmc.zalopay.vn" mono />
-          <InfoPill label="Auth" value="HMAC-SHA256 signature" />
+        <SectionHeader tag="ZaloPay" title="ZaloPay E-Wallet" subtitle="Zalo's payment platform. Supports ZaloPay wallet and ATM card payments. Auth via HMAC-SHA256 (key1 for request signing, key2 for callback verification)." />
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4">
+          <InfoPill label="Sandbox endpoint" value="sandbox.zalopay.com.vn/v001/tpe/createorder" mono />
+          <InfoPill label="Auth (request)" value="HMAC-SHA256 với key1" />
+          <InfoPill label="Auth (callback)" value="HMAC-SHA256 với key2" />
+          <InfoPill label="Sandbox đăng ký" value="Liên hệ ZaloPay BD để nhận appid + key1/key2" />
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 mb-6">
           <InfoPill label="Min" value="1,000 VND" />
           <InfoPill label="Max" value="100,000,000 VND" />
+          <InfoPill label="Currency" value="VND only" />
+        </div>
+
+        <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 mb-6">
+          <p className="text-sm text-amber-700">
+            <strong>apptransid</strong> phải unique theo ngày: format <code className="font-mono">YYMMDD_&lt;uuid&gt;</code>. <strong>apptime</strong> là Unix timestamp milliseconds. Mỗi sandbox có <code className="font-mono">appid</code> riêng — nhận từ ZaloPay Business Development.
+          </p>
+        </div>
+
+        <CodeBlock code={ZALOPAY_REQUEST} language="bash" title="POST /v001/tpe/createorder — tạo đơn hàng" />
+
+        <div className="mt-6">
+          <h4 className="text-sm font-semibold text-slate-700 mb-3">Signature (mac) — dùng key1</h4>
+          <CodeBlock code={ZALOPAY_SIGNATURE} language="typescript" title="HMAC-SHA256 với key1 (Node.js)" />
+        </div>
+
+        <div className="mt-6">
+          <h4 className="text-sm font-semibold text-slate-700 mb-3">Callback verification — dùng key2</h4>
+          <CodeBlock code={ZALOPAY_CALLBACK_VERIFY} language="typescript" title="Verify ZaloPay callback (Node.js)" />
+        </div>
+
+        <div className="mt-6">
+          <h4 className="text-sm font-semibold text-slate-700 mb-3">Các tham số bắt buộc</h4>
+          <div className="rounded-xl border border-slate-200 overflow-hidden shadow-sm">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="bg-slate-100 border-b border-slate-200">
+                  <th className="text-left px-4 py-2.5 text-xs text-slate-500 font-medium">Tham số</th>
+                  <th className="text-left px-4 py-2.5 text-xs text-slate-500 font-medium">Mô tả</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 bg-white">
+                {[
+                  { p: 'appid',       d: 'App ID do ZaloPay cấp cho từng merchant' },
+                  { p: 'apptransid',  d: 'Mã giao dịch duy nhất theo ngày — format YYMMDD_<uuid>' },
+                  { p: 'appuser',     d: 'Tên hiển thị hoặc ID người dùng' },
+                  { p: 'amount',      d: 'Số tiền VND (không nhân 100 — gửi nguyên)' },
+                  { p: 'apptime',     d: 'Unix timestamp milliseconds lúc tạo đơn' },
+                  { p: 'embeddata',   d: 'JSON string metadata (có thể là "{}")' },
+                  { p: 'item',        d: 'JSON array danh sách sản phẩm (có thể là "[]")' },
+                  { p: 'description', d: 'Mô tả đơn hàng hiển thị trên ZaloPay' },
+                  { p: 'mac',         d: 'HMAC-SHA256 của chuỗi appid|apptransid|appuser|amount|apptime|embeddata|item dùng key1' },
+                ].map((r) => (
+                  <tr key={r.p} className="hover:bg-slate-50">
+                    <td className="px-4 py-2.5"><code className="text-xs font-mono text-brand-600">{r.p}</code></td>
+                    <td className="px-4 py-2.5 text-sm text-slate-500">{r.d}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
 
@@ -641,7 +886,7 @@ export const BlockchainSection: React.FC = () => (
       <SectionHeader
         tag="Blockchain"
         title="Circle USDC"
-        subtitle="Send and receive USDC on Ethereum, Base, Polygon, Arbitrum, Avalanche, Optimism, and Solana via Circle's Programmable Wallets API."
+        subtitle="Send and receive USDC on Ethereum, Base, Polygon, Arbitrum, Avalanche, Optimism, Solana, Aptos, Monad, Unichain, and Near via Circle's Programmable Wallets API (11 mainnet networks)."
       />
 
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6">
@@ -674,7 +919,7 @@ export const BlockchainSection: React.FC = () => (
           params={[
             { name: 'currency', type: 'string', required: true, description: 'Must be USDC or USDT' },
             { name: 'provider', type: 'string', required: true, description: 'circle' },
-            { name: 'blockchain', type: 'string', required: true, description: 'ethereum, base, polygon, arbitrum, avalanche, optimism, or solana — maps to Circle chain codes ETH / BASE / MATIC / ARB / AVAX / OP / SOL' },
+            { name: 'blockchain', type: 'string', required: true, description: 'ethereum, base, polygon, arbitrum, avalanche, optimism, solana, aptos, monad, unichain, near — maps to Circle chain codes ETH / BASE / MATIC / ARB / AVAX / OP / SOL / APTOS / MONAD / UNI / NEAR' },
             { name: 'destination_address', type: 'string', required: true, description: 'On-chain recipient address (EVM 0x...)' },
           ]}
           requestBody={USDC_REQUEST}
@@ -697,22 +942,28 @@ export const BlockchainSection: React.FC = () => (
               <th className="text-left px-4 py-3 text-xs text-slate-500 font-medium">DFL blockchain param</th>
               <th className="text-left px-4 py-3 text-xs text-slate-500 font-medium">Circle chain code</th>
               <th className="text-left px-4 py-3 text-xs text-slate-500 font-medium">Testnet</th>
+              <th className="text-left px-4 py-3 text-xs text-slate-500 font-medium">Ghi chú</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 bg-white">
             {[
-              { dfl: 'ethereum',  circle: 'ETH',  testnet: 'Sepolia (ETH-SEPOLIA)' },
-              { dfl: 'base',      circle: 'BASE', testnet: 'Base Sepolia (BASE-SEPOLIA)' },
-              { dfl: 'polygon',   circle: 'MATIC', testnet: 'Amoy (MATIC-AMOY)' },
-              { dfl: 'arbitrum',  circle: 'ARB',  testnet: 'Arbitrum Sepolia' },
-              { dfl: 'avalanche', circle: 'AVAX', testnet: 'Fuji' },
-              { dfl: 'optimism',  circle: 'OP',   testnet: 'OP Sepolia' },
-              { dfl: 'solana',    circle: 'SOL',  testnet: 'Devnet (SOL-DEVNET)' },
+              { dfl: 'ethereum',  circle: 'ETH',   testnet: 'ETH-SEPOLIA',    note: '' },
+              { dfl: 'base',      circle: 'BASE',  testnet: 'BASE-SEPOLIA',   note: '' },
+              { dfl: 'polygon',   circle: 'MATIC', testnet: 'MATIC-AMOY',     note: '' },
+              { dfl: 'arbitrum',  circle: 'ARB',   testnet: 'ARB-SEPOLIA',    note: '' },
+              { dfl: 'avalanche', circle: 'AVAX',  testnet: 'AVAX-FUJI',      note: '' },
+              { dfl: 'optimism',  circle: 'OP',    testnet: 'OP-SEPOLIA',     note: '' },
+              { dfl: 'solana',    circle: 'SOL',   testnet: 'SOL-DEVNET',     note: '' },
+              { dfl: 'aptos',     circle: 'APTOS', testnet: 'APTOS-TESTNET',  note: 'Mới — Circle mainnet' },
+              { dfl: 'monad',     circle: 'MONAD', testnet: 'MONAD-TESTNET',  note: 'Mới — Circle mainnet' },
+              { dfl: 'unichain',  circle: 'UNI',   testnet: 'UNI-SEPOLIA',    note: 'Mới — Circle mainnet' },
+              { dfl: 'near',      circle: 'NEAR',  testnet: '—',              note: 'Mới — chỉ developer-controlled wallets' },
             ].map((r) => (
-              <tr key={r.dfl} className="hover:bg-slate-50">
+              <tr key={r.dfl} className={cn('hover:bg-slate-50', r.note ? 'bg-brand-50/40' : '')}>
                 <td className="px-4 py-3"><code className="text-xs font-mono text-brand-600">{r.dfl}</code></td>
                 <td className="px-4 py-3"><code className="text-xs font-mono text-violet-600">{r.circle}</code></td>
-                <td className="px-4 py-3 text-sm text-slate-500">{r.testnet}</td>
+                <td className="px-4 py-3 text-sm text-slate-500"><code className="text-xs font-mono">{r.testnet}</code></td>
+                <td className="px-4 py-3 text-xs text-amber-600">{r.note}</td>
               </tr>
             ))}
           </tbody>
