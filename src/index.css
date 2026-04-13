@@ -1,0 +1,61 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --scrollbar-w: 6px;
+  }
+
+  html {
+    scroll-behavior: smooth;
+    font-size: 17px; /* bump base rem — scales all text proportionally */
+  }
+
+  body {
+    @apply bg-slate-50 text-slate-800 font-sans antialiased;
+  }
+
+  /* Custom scrollbar */
+  ::-webkit-scrollbar {
+    width: var(--scrollbar-w);
+  }
+  ::-webkit-scrollbar-track {
+    @apply bg-slate-100;
+  }
+  ::-webkit-scrollbar-thumb {
+    @apply bg-slate-300 rounded-full;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    @apply bg-slate-400;
+  }
+
+  /* Code block syntax highlight — light mode */
+  .token-key    { @apply text-brand-600; }
+  .token-string { @apply text-emerald-600; }
+  .token-number { @apply text-amber-600; }
+  .token-bool   { @apply text-violet-600; }
+  .token-null   { @apply text-slate-400; }
+}
+
+@layer components {
+  /* Fade-in animation for page sections */
+  .fade-in {
+    animation: fadeIn 0.25s ease-out both;
+  }
+
+  @keyframes fadeIn {
+    from { opacity: 0; transform: translateY(6px); }
+    to   { opacity: 1; transform: translateY(0); }
+  }
+
+  /* Active nav item */
+  .nav-active {
+    @apply text-brand-600 bg-brand-50 border-l-2 border-brand-500;
+  }
+
+  /* Method badge shared style */
+  .method-badge {
+    @apply inline-block px-2 py-0.5 rounded text-xs font-mono font-medium tracking-wide;
+  }
+}
